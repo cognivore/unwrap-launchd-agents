@@ -12,7 +12,7 @@
         let
           pkgs = import nixpkgs { inherit system; };
           package = pkgs.writers.writePython3Bin "unwrap-launchd-agents" {
-            flakeIgnore = [ "E501" ];
+            flakeIgnore = [ "E501" "W504" "W503" ];
           } (builtins.readFile ./src/unwrap_launchd_agents.py);
         in {
           packages = {
