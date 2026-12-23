@@ -1,6 +1,7 @@
-# home-manager module: hook into activation right after `setupLaunchAgents`
-# and run the unwrap script. The script lives in the flake's default
-# package, so it's immutable in /nix/store.
+# home-manager module: unwrap the generation's launchd plists while it is
+# built, so that home-manager installs them unwrapped and leaves the unchanged
+# ones running. After `setupLaunchAgents`, the script also repairs plists this
+# generation does not own and starts agents that were left unloaded.
 #
 # Usage:
 #
@@ -18,12 +19,19 @@ in
   options.programs.unwrap-launchd-agents = {
     enable = lib.mkEnableOption ''
       Strip the /bin/sh `wait4path && exec` wrapper from each home-manager
-      launchd plist after activation. Cleans up macOS Login Items.
+      launchd plist, so that macOS Login Items shows real binary names. An
+      agent whose command is itself a shell script fails the build.
     '';
   };
 
   config = lib.mkIf cfg.enable {
     home.packages = [ package ];
+
+    home.extraBuilderCommands = lib.mkAfter ''
+      ${package}/bin/unwrap-launchd-agents --build "$out/LaunchAgents" "$out/LaunchAgents.unwrapped"
+      rm "$out/LaunchAgents"
+      mv "$out/LaunchAgents.unwrapped" "$out/LaunchAgents"
+    '';
 
     home.activation.unwrapLaunchAgents =
       lib.hm.dag.entryAfter [ "setupLaunchAgents" ] ''

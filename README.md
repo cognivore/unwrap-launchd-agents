@@ -14,12 +14,15 @@ so the agent doesn't fail at boot before `/nix` is mounted. The side effect: mac
 
 ## What this module does
 
-A home-manager activation hook (running right after `setupLaunchAgents`) walks every plist in `~/Library/LaunchAgents`, detects the wrap pattern, extracts the real argv from `&& exec ...`, and rewrites the plist so `ProgramArguments[0]` is the actual binary path.
+While home-manager builds a generation, the module rewrites its plists so that `ProgramArguments[0]` is the actual binary. Home-manager then installs those: launchd never sees a wrapped agent, macOS never announces an `sh`, and a switch leaves unchanged agents running.
 
-It also:
+- **Every layer goes.** Modules that add a `wait4path` wrapper of their own leave one inside home-manager's.
+- **Nothing else is stripped.** A script that does more than wait for the Nix store is kept, and fails the build with the agent's name: put it in a `pkgs.writeShellScript`, whose name macOS shows.
 
-- **Bootout + bootstrap only on actual change.** Each plist gets a sidecar `<plist>.unwrap-state.json` storing a hash of the extracted argv. If the hash matches, the plist is rewritten in place (so Login Items stays clean) but the agent is *not* bounced. Naive "always reload" had a habit of racing slow-to-start daemons into staying unloaded.
-- **Safety-net bootstrap.** After processing, walks every plist on disk and re-bootstraps anything that wants to be loaded (RunAtLoad or KeepAlive) but is missing from `launchctl list`. Catches the cases where home-manager's own setupLaunchAgents bounce raced.
+An activation hook after `setupLaunchAgents` then:
+
+- **Repairs plists from elsewhere** in `~/Library/LaunchAgents` that carry the same wrapper, restarting an agent only when its command changed (a hash in `<plist>.unwrap-state.json`).
+- **Starts what was left unloaded**: any agent with `RunAtLoad` or `KeepAlive` that `launchctl list` does not know.
 
 ## Caveat
 
@@ -38,7 +41,7 @@ Dropping the `/bin/sh` wrapper also drops the `wait4path` safety. On cold boot b
 }
 ```
 
-The next `home-manager switch` rewrites every plist, then re-bootstraps the ones whose argv changed. You should see "Login Items shows real names" the next time you open System Settings.
+After the next `home-manager switch`, Login Items in System Settings shows real names.
 
 ## Standalone
 

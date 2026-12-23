@@ -19,6 +19,11 @@
             default = package;
             unwrap-launchd-agents = package;
           };
+
+          checks.unit = pkgs.runCommand "unwrap-launchd-agents-tests" { } ''
+            PYTHONPATH=${./src} ${pkgs.python3}/bin/python3 ${./tests/test_unwrap.py}
+            touch $out
+          '';
         });
     in perSystem // {
       homeManagerModules.default = import ./nix/home-manager.nix { inherit self; };

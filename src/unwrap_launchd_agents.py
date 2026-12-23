@@ -9,12 +9,17 @@ The side effect is that macOS Login Items / Background Items shows every
 managed agent as "sh / Item from unidentified developer", and after a few
 agents your Login Items panel becomes unreadable.
 
-This script:
+`--build SRC DST` is what the home-manager module runs while it builds a
+generation: it writes SRC's plists to DST without their wrappers, and fails
+if one would still start a shell. home-manager then installs those, so no
+wrapped agent ever reaches launchd, and an unchanged one is left running.
+
+Without arguments, it repairs the agents already installed:
 
   - Walks every plist in ~/Library/LaunchAgents.
-  - For each plist whose ProgramArguments matches the wrap pattern,
-    extracts the real argv from `&& exec ...` and writes it back without
-    the /bin/sh wrapper.
+  - For each plist whose ProgramArguments is a wrapper, writes the real argv
+    back without it. Modules that add a wrapper of their own leave one inside
+    home-manager's: every layer goes.
   - Bootout + bootstrap **only when the extracted argv differs from the
     last time we saw this plist**. Hash is stored in a sidecar
     `<plist>.unwrap-state.json`. Naive "always reload" had a habit of
@@ -40,11 +45,52 @@ import plistlib
 import re
 import shlex
 import subprocess
+import sys
 import time
 
 LAA = os.path.expanduser("~/Library/LaunchAgents")
 UID = str(os.getuid())
 LAUNCHCTL = "/bin/launchctl"
+SHELLS = {"sh", "bash", "dash", "zsh"}
+
+# A script that only waits for the Nix store and then becomes the program.
+WRAPPER = re.compile(r"(?:/bin/wait4path /nix/store\S* && )+exec (.+)", re.DOTALL)
+QUOTED = re.compile(r"'[^']*'|\\.", re.DOTALL)
+SHELL_SYNTAX = re.compile(r"[\"$`;&|<>()*?\[\]{}~#!\n]")
+
+
+def unwrap(argv: list[str]) -> list[str]:
+    """The program behind every wrapper; `argv` itself where a shell does more."""
+    while len(argv) == 3 and argv[:2] == ["/bin/sh", "-c"]:
+        wrapper = WRAPPER.fullmatch(argv[2])
+        if wrapper is None or SHELL_SYNTAX.search(QUOTED.sub("", wrapper[1])):
+            break
+        argv = shlex.split(wrapper[1])
+    return argv
+
+
+def build(src: str, dst: str) -> int:
+    os.mkdir(dst)
+    shells = []
+    for path in sorted(glob.glob(f"{src}/*.plist")):
+        name = os.path.basename(path)
+        with open(path, "rb") as f:
+            plist = plistlib.load(f)
+        argv = unwrap(plist["ProgramArguments"])
+        if os.path.basename(argv[0]) in SHELLS:
+            shells.append(f"  {name.removesuffix('.plist')}: {argv}")
+        with open(os.path.join(dst, name), "wb") as f:
+            plistlib.dump({**plist, "ProgramArguments": argv}, f)
+    if shells:
+        print(
+            "unwrap-launchd-agents: macOS would list these agents by the name "
+            "of a shell, because their command is a shell script. Put it in a "
+            "named script (pkgs.writeShellScript) and run that:\n"
+            + "\n".join(shells),
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def sidecar_path(plist_path: str) -> str:
@@ -81,17 +127,9 @@ def main() -> None:
         except Exception:
             continue
         args = plist.get("ProgramArguments", [])
-        if not (len(args) >= 3 and args[0] == "/bin/sh" and args[1] == "-c"):
+        new_args = unwrap(args)
+        if new_args == args:
             # Already unwrapped (or never wrapped).
-            continue
-        m = re.search(r"&&\s+exec\s+(.+)$", args[2], re.DOTALL)
-        if not m:
-            continue
-        try:
-            new_args = shlex.split(m.group(1))
-        except ValueError:
-            continue
-        if not new_args:
             continue
 
         new_hash = argv_hash(new_args)
@@ -174,4 +212,10 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    match sys.argv[1:]:
+        case []:
+            main()
+        case ["--build", src, dst]:
+            sys.exit(build(src, dst))
+        case _:
+            sys.exit("usage: unwrap-launchd-agents [--build SRC DST]")
